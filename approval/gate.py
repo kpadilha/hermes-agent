@@ -16,6 +16,7 @@ import hashlib
 import importlib
 import logging
 import os
+import re
 import threading
 from typing import Any, Iterable, Optional
 
@@ -1461,6 +1462,44 @@ def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", ap
 
 # --- Combined pre-exec guard (floors + dangerous command detection) ------------------------------------------------
 
+def _interpreter_pipe_reformulation(command: str) -> dict | None:
+    """Reject the carried simple interpreter-pipe shape without prompting.
+
+    Other findings still belong to the native approval path. In particular,
+    the first script-execution finding must not conceal additional content
+    findings or an incomplete scan.
+    """
+    from approval.detection.parser_budget import _scan_shell
+
+    if "|" not in command:
+        return None
+    for kind, pos, _, quote in _scan_shell(command, comments=True):
+        if (kind == "char" and quote is None and command[pos] == "|"
+                and command[pos:pos + 2] not in ("||", "|&")
+                and (pos == 0 or command[pos - 1] != "|")
+                and re.match(r"\s*(?:[\w./-]*/)?(?:python(?:\d+(?:\.\d+)?)?|node|bash|sh|zsh|dash|ksh)\b",
+                             command[pos + 1:])):
+            findings = _command_findings(command)
+            script_execution = "script execution via -e/-c flag"
+            if findings and findings != [(script_execution, script_execution)]:
+                return None
+            return {
+                "approved": False,
+                "message": (
+                    "BLOCKED for safe reformulation: do not pipe command output into "
+                    "an interpreter. Retry the same non-destructive goal using separate "
+                    "tool calls: inspect/parse the tool result directly, or write output "
+                    "to a temporary file and parse that file in a second call. Do not "
+                    "request human approval for this reformulable command shape."
+                ),
+                "pattern_key": "pipe_to_interpreter",
+                "description": "pipe to interpreter",
+                "outcome": "reformulate",
+                "retryable": True,
+            }
+    return None
+
+
 def check_all_command_guards(command: str, env_type: str,
                              approval_callback=None,
                              has_host_access: bool = False) -> dict:
@@ -1487,6 +1526,10 @@ def check_all_command_guards(command: str, env_type: str,
         return _scan_incomplete_block(_NO_REVIEWER_BYPASS) if unread else _approved()
     if not unread and _command_matches_permanent_allowlist(command):
         return _allowlisted(command)
+    if not unread:
+        reformulation = _interpreter_pipe_reformulation(command)
+        if reformulation is not None:
+            return reformulation
 
     approval_callback, is_cli, is_gateway, is_ask = _presence(approval_callback)
     # Outside CLI/gateway/ask flows we never block on approvals: each

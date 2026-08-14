@@ -1,7 +1,9 @@
 """Regression tests for sudo detection and sudo password handling."""
 
-from tools import terminal_tool
+import json
+
 from terminal_backends import sudo as terminal_tool_sudo
+from tools import terminal_tool
 
 
 def setup_function():
@@ -25,6 +27,36 @@ def test_searching_for_sudo_does_not_trigger_rewrite(monkeypatch):
 
 
 
+def test_reformulate_guard_metadata_reaches_agent(monkeypatch):
+    monkeypatch.setattr(
+        terminal_tool,
+        "_check_all_guards",
+        lambda *_args, **_kwargs: {
+            "approved": False,
+            "message": "retry with separate tool calls",
+            "description": "pipe to interpreter",
+            "outcome": "reformulate",
+            "retryable": True,
+        },
+    )
+
+    result = json.loads(terminal_tool.terminal_tool("printf safe"))
+
+    assert result["status"] == "blocked"
+    assert result["outcome"] == "reformulate"
+    assert result["retryable"] is True
+    assert "separate tool calls" in result["error"]
+
+
+def test_printf_literal_sudo_does_not_trigger_rewrite(monkeypatch):
+    monkeypatch.delenv("SUDO_PASSWORD", raising=False)
+    monkeypatch.delenv("HERMES_INTERACTIVE", raising=False)
+
+    command = "printf '%s\\n' sudo"
+    transformed, sudo_stdin = terminal_tool_sudo._transform_sudo_command(command)
+
+    assert transformed == command
+    assert sudo_stdin is None
 
 
 
