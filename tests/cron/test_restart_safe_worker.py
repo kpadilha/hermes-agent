@@ -750,7 +750,7 @@ import pm.environments
 boots = []
 pm.environments.activate_dependencies = lambda root: boots.append("cron.jobs" in sys.modules)
 import cron
-print(json.dumps({"boots": boots, "marker": os.environ.get(sys.argv[1])}))
+print(json.dumps({"boots": boots, "marker": os.environ.get(sys.argv[1]), "lazy": os.environ.get("HERMES_DISABLE_LAZY_INSTALLS")}))
 """
 
 
@@ -765,6 +765,8 @@ def test_marked_worker_boots_dependencies_before_cron_jobs(marked):
 
     repo_root = Path(worker_bootstrap.__file__).resolve().parent.parent
     env = {k: v for k, v in os.environ.items() if k != worker_bootstrap.WORKER_MARKER}
+    # Keep the child no-fetch fence enabled, but distinguish inheritance from the worker's write.
+    env["HERMES_DISABLE_LAZY_INSTALLS"] = "true"
     env["PYTHONPATH"] = str(repo_root)
     if marked:
         env[worker_bootstrap.WORKER_MARKER] = "1"
@@ -775,7 +777,8 @@ def test_marked_worker_boots_dependencies_before_cron_jobs(marked):
     )
     assert child.returncode == 0, child.stderr
     result = json.loads(child.stdout.strip().splitlines()[-1])
-    assert result == {"boots": [False] if marked else [], "marker": "1" if marked else None}
+    assert result == {"boots": [False] if marked else [], "marker": "1" if marked else None,
+                      "lazy": "1" if marked else "true"}
 
 
 _RELAUNCH_PROBE = """
